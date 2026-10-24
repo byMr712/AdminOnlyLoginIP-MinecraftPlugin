@@ -1,8 +1,11 @@
-# AdminOnlyLoginIP
-# Ограничение входа по IP для сохранённых игроков
+# AdminOnlyLoginIP Configuration
+# Ограничение входа по IP для выбранных игроков
 
 # Включить проверку IP (true/false)
 enabled: true
 
+# Разрешать вход с локального хоста (127.0.0.1 / ::1 / localhost)
+allow-localhost: true
+
 # Сообщение при кике за несовпадение IP
-kick-message: Доступ запрещён
+kick-message: "§cДоступ запрещен: ваш IP не совпадает с разрешенным."
