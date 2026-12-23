@@ -175,6 +175,7 @@ public class AdminCommand implements CommandExecutor, TabCompleter {
 
     private void sendUsage(CommandSender sender) {
         sender.sendMessage(Component.text("AdminOnlyLoginIP v" + plugin.getPluginMeta().getVersion(), NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("Copyright 2026 byMr712 | Apache-2.0 | https://github.com/byMr712/AdminOnlyLoginIP-MinecraftPlugin", NamedTextColor.DARK_GRAY));
         sender.sendMessage(Component.text("/aoli add <nick> [ip]", NamedTextColor.YELLOW)
                 .append(Component.text(" - save UUID+IP (works from console)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/aoli del <nick>", NamedTextColor.YELLOW)

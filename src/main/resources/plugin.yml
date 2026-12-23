@@ -3,6 +3,8 @@ version: '1.1'
 main: com.adminonlyloginip.AdminOnlyLoginIP
 api-version: '1.20'
 description: Restricts login to saved UUID+IP pairs
+author: byMr712
+website: https://github.com/byMr712/AdminOnlyLoginIP-MinecraftPlugin
 
 commands:
   aoli:
