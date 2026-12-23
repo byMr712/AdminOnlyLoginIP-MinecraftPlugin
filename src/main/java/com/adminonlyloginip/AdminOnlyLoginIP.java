@@ -1,24 +1,36 @@
 package com.adminonlyloginip;
 
+import org.bukkit.command.PluginCommand;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
-import java.io.IOException;
 
 public class AdminOnlyLoginIP extends JavaPlugin {
 
     private AdminStore store;
     private File dataFile;
     private YamlConfiguration dataConfig;
+    // Cached settings read safely from AsyncPlayerPreLoginEvent thread
+    private volatile boolean checkEnabled = true;
+    private volatile boolean allowLocalhost = true;
+    private volatile String kickMessage = "§cAccess denied.";
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
         reloadConfig();
+        cacheConfig();
         store = new AdminStore(this);
         loadDataFile();
-        getCommand("aoli").setExecutor(new AdminCommand(this));
+        PluginCommand cmd = getCommand("aoli");
+        if (cmd != null) {
+            AdminCommand executor = new AdminCommand(this);
+            cmd.setExecutor(executor);
+            cmd.setTabCompleter(executor);
+        } else {
+            getLogger().severe("Command 'aoli' is not defined in plugin.yml!");
+        }
         getServer().getPluginManager().registerEvents(new LoginListener(this), this);
         getLogger().info("AdminOnlyLoginIP enabled - " + store.getAll().size() + " entries loaded");
     }
@@ -28,29 +40,42 @@ public class AdminOnlyLoginIP extends JavaPlugin {
         if (store != null) store.save();
     }
 
-    private void loadDataFile() {
+    private void cacheConfig() {
+        allowLocalhost = getConfig().getBoolean("allow-localhost", true);
+        kickMessage = getConfig().getString("kick-message", "§cAccess denied.");
+        checkEnabled = (dataConfig != null && dataConfig.contains("enabled"))
+                ? dataConfig.getBoolean("enabled", true)
+                : getConfig().getBoolean("enabled", true);
+    }
+
+    private synchronized void loadDataFile() {
         dataFile = new File(getDataFolder(), "data.yml");
         if (!dataFile.exists()) {
             saveResource("data.yml", false);
         }
         dataConfig = YamlConfiguration.loadConfiguration(dataFile);
+        cacheConfig();
     }
 
     public boolean isCheckEnabled() {
-        if (dataConfig != null && dataConfig.contains("enabled")) {
-            return dataConfig.getBoolean("enabled", true);
-        }
-        return getConfig().getBoolean("enabled", true);
+        return checkEnabled;
     }
 
-    public void setData(String key, Object value) {
+    public boolean isAllowLocalhost() {
+        return allowLocalhost;
+    }
+
+    public String getKickMessage() {
+        return kickMessage;
+    }
+
+    public synchronized void setData(String key, Object value) {
         if (dataConfig == null) loadDataFile();
         dataConfig.set(key, value);
-        try {
-            dataConfig.save(dataFile);
-        } catch (IOException e) {
-            getLogger().severe("Failed to save data.yml: " + e.getMessage());
+        if ("enabled".equals(key) && value instanceof Boolean b) {
+            checkEnabled = b;
         }
+        AdminStore.saveAtomically(dataConfig, dataFile, this);
     }
 
     public void reloadData() {

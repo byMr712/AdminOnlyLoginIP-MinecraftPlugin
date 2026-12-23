@@ -1,13 +1,13 @@
 name: AdminOnlyLoginIP
-version: '1.0'
+version: '1.1'
 main: com.adminonlyloginip.AdminOnlyLoginIP
 api-version: '1.20'
 description: Restricts login to saved UUID+IP pairs
 
 commands:
   aoli:
-    description: Add or delete admin IP entry
-    usage: /aoli add|delete <nickname>
+    description: Manage admin IP entries
+    usage: /aoli add|del|on|off|reload|list
 
 permissions:
   adminonlyloginip.admin:

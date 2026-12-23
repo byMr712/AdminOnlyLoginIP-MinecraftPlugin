@@ -6,15 +6,17 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class AdminStore {
 
     private final AdminOnlyLoginIP plugin;
-    private final Map<UUID, StoredEntry> byUuid = new ConcurrentHashMap<>();
-    private final Map<String, UUID> byNickname = new ConcurrentHashMap<>();
+    private volatile Map<UUID, StoredEntry> byUuid = Map.of();
+    private volatile Map<String, UUID> byNickname = Map.of();
     private File dataFile;
     private FileConfiguration dataConfig;
 
@@ -26,7 +28,7 @@ public class AdminStore {
         load();
     }
 
-    public void reloadDataFile() {
+    public synchronized void reloadDataFile() {
         dataFile = new File(plugin.getDataFolder(), "data.yml");
         if (!dataFile.exists()) {
             plugin.saveResource("data.yml", false);
@@ -34,32 +36,37 @@ public class AdminStore {
         dataConfig = YamlConfiguration.loadConfiguration(dataFile);
     }
 
-    public void load() {
-        byUuid.clear();
-        byNickname.clear();
+    public synchronized void load() {
+        Map<UUID, StoredEntry> newByUuid = new LinkedHashMap<>();
+        Map<String, UUID> newByNickname = new HashMap<>();
         ConfigurationSection sec = dataConfig.getConfigurationSection("entries");
-        if (sec == null) return;
-        for (String key : sec.getKeys(false)) {
-            ConfigurationSection e = sec.getConfigurationSection(key);
-            if (e == null) continue;
-            String uuidStr = e.getString("uuid", "");
-            if (uuidStr.isEmpty()) continue;
-            UUID uuid;
-            try {
-                uuid = UUID.fromString(uuidStr);
-            } catch (IllegalArgumentException ex) {
-                plugin.getLogger().log(Level.WARNING, "Invalid UUID in data.yml entry {0}: {1}", new Object[]{key, uuidStr});
-                continue;
+        if (sec != null) {
+            for (String key : sec.getKeys(false)) {
+                ConfigurationSection e = sec.getConfigurationSection(key);
+                if (e == null) continue;
+                String uuidStr = e.getString("uuid", "").trim();
+                if (uuidStr.isEmpty()) continue;
+                UUID uuid;
+                try {
+                    uuid = UUID.fromString(uuidStr);
+                } catch (IllegalArgumentException ex) {
+                    plugin.getLogger().log(Level.WARNING, "Invalid UUID in data.yml entry {0}: {1}", new Object[]{key, uuidStr});
+                    continue;
+                }
+                String nick = e.getString("nickname", "").trim();
+                String ip = e.getString("ip", "").trim();
+                if (nick.isEmpty() || ip.isEmpty()) continue;
+                StoredEntry entry = new StoredEntry(uuid, nick, ip);
+                newByUuid.put(uuid, entry);
+                newByNickname.put(nick.toLowerCase(Locale.ROOT), uuid);
             }
-            String nick = e.getString("nickname", "");
-            String ip = e.getString("ip", "");
-            StoredEntry entry = new StoredEntry(uuid, nick, ip);
-            byUuid.put(uuid, entry);
-            byNickname.put(nick.toLowerCase(), uuid);
         }
+        // Atomic snapshot swap so async logins never see an empty map during reload
+        byUuid = Collections.unmodifiableMap(newByUuid);
+        byNickname = Collections.unmodifiableMap(newByNickname);
     }
 
-    public void save() {
+    public synchronized void save() {
         dataConfig.set("entries", null);
         int i = 0;
         for (StoredEntry entry : byUuid.values()) {
@@ -69,37 +76,61 @@ public class AdminStore {
             dataConfig.set(path + ".ip", entry.ip());
             i++;
         }
+        saveAtomically(dataConfig, dataFile, plugin);
+    }
+
+    static void saveAtomically(FileConfiguration config, File target, AdminOnlyLoginIP plugin) {
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
         try {
-            dataConfig.save(dataFile);
+            config.save(tmp);
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
-            plugin.getLogger().severe("Failed to save data.yml: " + e.getMessage());
+            tmp.delete();
+            plugin.getLogger().severe("Failed to save " + target.getName() + ": " + e.getMessage());
         }
     }
 
-    public boolean add(UUID uuid, String nickname, String ip) {
-        String key = nickname.toLowerCase();
+    public synchronized boolean add(UUID uuid, String nickname, String ip) {
+        String cleanNick = nickname.trim();
+        String cleanIp = ip.trim();
+        String key = cleanNick.toLowerCase(Locale.ROOT);
 
-        UUID oldUuid = byNickname.get(key);
+        Map<UUID, StoredEntry> newByUuid = new LinkedHashMap<>(byUuid);
+        Map<String, UUID> newByNickname = new HashMap<>(byNickname);
+
+        UUID oldUuid = newByNickname.get(key);
         if (oldUuid != null && !oldUuid.equals(uuid)) {
-            byUuid.remove(oldUuid);
+            newByUuid.remove(oldUuid);
         }
 
-        StoredEntry old = byUuid.get(uuid);
-        if (old != null && !old.nickname().equalsIgnoreCase(nickname)) {
-            byNickname.remove(old.nickname().toLowerCase());
+        StoredEntry old = newByUuid.get(uuid);
+        if (old != null && !old.nickname().equalsIgnoreCase(cleanNick)) {
+            newByNickname.remove(old.nickname().toLowerCase(Locale.ROOT));
         }
 
-        StoredEntry entry = new StoredEntry(uuid, nickname, ip);
-        byUuid.put(uuid, entry);
-        byNickname.put(key, uuid);
+        StoredEntry entry = new StoredEntry(uuid, cleanNick, cleanIp);
+        newByUuid.put(uuid, entry);
+        newByNickname.put(key, uuid);
+        byUuid = Collections.unmodifiableMap(newByUuid);
+        byNickname = Collections.unmodifiableMap(newByNickname);
         save();
         return true;
     }
 
-    public boolean delete(String nickname) {
-        UUID uuid = byNickname.remove(nickname.toLowerCase());
+    public synchronized boolean delete(String nickname) {
+        String key = nickname.trim().toLowerCase(Locale.ROOT);
+        UUID uuid = byNickname.get(key);
         if (uuid == null) return false;
-        byUuid.remove(uuid);
+        Map<UUID, StoredEntry> newByUuid = new LinkedHashMap<>(byUuid);
+        Map<String, UUID> newByNickname = new HashMap<>(byNickname);
+        newByNickname.remove(key);
+        newByUuid.remove(uuid);
+        byUuid = Collections.unmodifiableMap(newByUuid);
+        byNickname = Collections.unmodifiableMap(newByNickname);
         save();
         return true;
     }
@@ -108,7 +139,13 @@ public class AdminStore {
         return byUuid.get(uuid);
     }
 
+    public StoredEntry getByNickname(String nickname) {
+        if (nickname == null) return null;
+        UUID uuid = byNickname.get(nickname.toLowerCase(Locale.ROOT));
+        return uuid != null ? byUuid.get(uuid) : null;
+    }
+
     public Collection<StoredEntry> getAll() {
-        return Collections.unmodifiableCollection(byUuid.values());
+        return byUuid.values();
     }
 }
